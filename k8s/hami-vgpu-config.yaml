@@ -1,0 +1,113 @@
+# HAMi (Heterogeneous AI Computing Virtualization Middleware) Fractional vGPU & Dynamic MIG Policy
+# Enables sub-GPU VRAM (nvidia.com/gpumem) and SM core (nvidia.com/gpucores) isolation
+# alongside dynamic MIG geometry selection for heterogeneous multi-tenant inference.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hami-vgpu-policy
+  namespace: gpu-operator
+  labels:
+    app.kubernetes.io/name: hami-device-plugin
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+data:
+  device-config.yaml: |
+    nvidia:
+      resourceCountName: nvidia.com/gpu
+      resourceMemoryName: nvidia.com/gpumem
+      resourceCoresName: nvidia.com/gpucores
+      resourcePriorityName: nvidia.com/priority
+      defaultMem: 16384
+      defaultCores: 50
+      defaultGPUNum: 1
+      deviceSplitCount: 4
+      deviceMemoryScaling: 1.0
+      deviceCoreScaling: 1.0
+      disableCoreLimit: false
+      gpuSchedulerPolicy: binpack
+      nodeSchedulerPolicy: spread
+      migGeometriesList:
+        - models: ["A100-SXM4-80GB", "H100-SXM5-80GB"]
+          allowedGeometries:
+            - name: balanced-inference
+              geometries:
+                - name: 1g.10gb
+                  memory: 10240
+                  count: 3
+                - name: 2g.20gb
+                  memory: 20480
+                  count: 2
+            - name: dual-40gb
+              geometries:
+                - name: 3g.40gb
+                  memory: 40960
+                  count: 2
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hami-fractional-llm-worker
+  namespace: workloads-inference
+  labels:
+    app.kubernetes.io/name: hami-fractional-llm
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+    tenant: team-inference
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hami-fractional-llm
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hami-fractional-llm
+        tenant: team-inference
+      annotations:
+        hami.io/vgpu-mode: "hami-core"
+        hami.io/gpu-scheduler-policy: "binpack"
+    spec:
+      priorityClassName: inference-critical
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      containers:
+        - name: vllm-fractional-worker
+          image: nvidia/cuda:12.9.0-base-ubuntu24.04
+          command: ["sh", "-c", "nvidia-smi -L && sleep infinity"]
+          env:
+            - name: CUDA_DEVICE_MEMORY_LIMIT
+              value: "16384m"
+            - name: CUDA_DEVICE_SM_LIMIT
+              value: "50"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp-cache
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "4"
+              memory: "16Gi"
+              nvidia.com/gpu: "1"
+              nvidia.com/gpumem: "16384"
+              nvidia.com/gpucores: "50"
+            limits:
+              cpu: "8"
+              memory: "32Gi"
+              nvidia.com/gpu: "1"
+              nvidia.com/gpumem: "16384"
+              nvidia.com/gpucores: "50"
+      volumes:
+        - name: tmp-cache
+          emptyDir:
+            sizeLimit: "2Gi"

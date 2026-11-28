@@ -1,0 +1,204 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: mock-dcgm-exporter
+  namespace: telemetry
+  labels:
+    app.kubernetes.io/name: mock-dcgm-exporter
+    app.kubernetes.io/component: gpu-telemetry
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mock-dcgm-exporter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mock-dcgm-exporter
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9400"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: exporter
+          image: python:3.11-slim
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: "/tmp"
+            - name: PIP_TARGET
+              value: "/app/pydeps"
+            - name: PYTHONPATH
+              value: "/app/pydeps"
+            - name: EXPORTER_PORT
+              value: "9400"
+            - name: SIMULATED_GPU_COUNT
+              value: "4"
+            - name: SIMULATED_GPU_MODEL
+              value: "NVIDIA A100-SXM4-80GB"
+            - name: UPDATE_INTERVAL_SECONDS
+              value: "2.0"
+          command:
+            - "sh"
+            - "-c"
+            - |
+              pip install --no-cache-dir prometheus_client
+              cat << 'EOF' > /app/exporter.py
+              import math
+              import os
+              import threading
+              import time
+              from http.server import BaseHTTPRequestHandler, HTTPServer
+              from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, generate_latest
+
+              PROFILES = {
+                  "NVIDIA A100-SXM4-80GB": ("NVIDIA A100-SXM4-80GB", 81920, 38.0, 65.0, 280.0, 1095, 315, 14.5e9, 12.0e9, 180.0e9),
+                  "NVIDIA H100-SXM5-80GB": ("NVIDIA H100-SXM5-80GB", 81920, 39.0, 85.0, 540.0, 1410, 420, 28.0e9, 24.0e9, 450.0e9),
+                  "NVIDIA H200-SXM-141GB": ("NVIDIA H200-SXM-141GB", 144384, 39.0, 95.0, 605.0, 1410, 570, 28.0e9, 24.0e9, 450.0e9),
+                  "NVIDIA L40S-48GB": ("NVIDIA L40S-48GB", 49152, 40.0, 45.0, 260.0, 1110, 1410, 14.0e9, 12.0e9, 0.0),
+                  "NVIDIA B200-SXM-192GB": ("NVIDIA B200-SXM-192GB", 196608, 41.0, 120.0, 880.0, 1500, 465, 56.0e9, 48.0e9, 900.0e9),
+              }
+              ALIASES = {
+                  "A100": "NVIDIA A100-SXM4-80GB",
+                  "H100": "NVIDIA H100-SXM5-80GB",
+                  "H200": "NVIDIA H200-SXM-141GB",
+                  "L40S": "NVIDIA L40S-48GB",
+                  "B200": "NVIDIA B200-SXM-192GB",
+              }
+
+              def resolve_profile(raw_model: str):
+                  key = ALIASES.get(raw_model.strip().upper(), raw_model.strip())
+                  return PROFILES.get(key, PROFILES["NVIDIA A100-SXM4-80GB"])
+
+              PORT = int(os.getenv("EXPORTER_PORT", "9400"))
+              GPU_COUNT = int(os.getenv("SIMULATED_GPU_COUNT", "4"))
+              UPDATE_INTERVAL = float(os.getenv("UPDATE_INTERVAL_SECONDS", "2.0"))
+              MODEL, TOTAL_MEM, BASE_TEMP, IDLE_PWR, DYN_PWR, BASE_CLK, BOOST_CLK, PCIE_RX_MAX, PCIE_TX_MAX, NVLINK_MAX = resolve_profile(
+                  os.getenv("SIMULATED_GPU_MODEL", "NVIDIA A100-SXM4-80GB")
+              )
+              HOST = os.uname().nodename
+              LABELS = ["gpu", "UUID", "device", "modelName", "Hostname"]
+              REGISTRY = CollectorRegistry()
+
+              GPU_UTIL = Gauge("DCGM_FI_DEV_GPU_UTIL", "GPU utilization (percent).", LABELS, registry=REGISTRY)
+              MEM_COPY_UTIL = Gauge("DCGM_FI_DEV_MEM_COPY_UTIL", "Memory copy utilization.", LABELS, registry=REGISTRY)
+              FB_USED = Gauge("DCGM_FI_DEV_FB_USED", "Framebuffer used MiB.", LABELS, registry=REGISTRY)
+              FB_FREE = Gauge("DCGM_FI_DEV_FB_FREE", "Framebuffer free MiB.", LABELS, registry=REGISTRY)
+              GPU_TEMP = Gauge("DCGM_FI_DEV_GPU_TEMP", "GPU temp C.", LABELS, registry=REGISTRY)
+              POWER_USAGE = Gauge("DCGM_FI_DEV_POWER_USAGE", "Power draw W.", LABELS, registry=REGISTRY)
+              SM_CLOCK = Gauge("DCGM_FI_DEV_SM_CLOCK", "SM clock MHz.", LABELS, registry=REGISTRY)
+              PCIE_RX = Gauge("DCGM_FI_PROF_PCIE_RX_BYTES", "PCIe RX bytes/sec.", LABELS, registry=REGISTRY)
+              PCIE_TX = Gauge("DCGM_FI_PROF_PCIE_TX_BYTES", "PCIe TX bytes/sec.", LABELS, registry=REGISTRY)
+              NVLINK_TX = Gauge("DCGM_FI_PROF_NVLINK_TX_BYTES", "NVLink TX bytes/sec.", LABELS, registry=REGISTRY)
+              XID_ERRORS = Gauge("DCGM_FI_DEV_XID_ERRORS", "Last XID error code.", LABELS, registry=REGISTRY)
+
+              def update_metrics(t: float) -> None:
+                  for g in range(GPU_COUNT):
+                      phase = (g * math.pi) / 2.0
+                      u = max(5.0, min(98.0, 50.0 + 40.0 * math.sin(t / 15.0 + phase)))
+                      mu = max(2.0, min(90.0, 40.0 + 35.0 * math.cos(t / 20.0 + phase)))
+                      used = int((u / 100.0) * TOTAL_MEM * 0.85) + 4096
+                      lbls = {"gpu": str(g), "UUID": f"GPU-{g:08x}-1234-5678-9abc-def012345678", "device": f"nvidia{g}", "modelName": MODEL, "Hostname": HOST}
+                      GPU_UTIL.labels(**lbls).set(round(u, 2))
+                      MEM_COPY_UTIL.labels(**lbls).set(round(mu, 2))
+                      FB_USED.labels(**lbls).set(used)
+                      FB_FREE.labels(**lbls).set(max(0, TOTAL_MEM - used))
+                      GPU_TEMP.labels(**lbls).set(round(BASE_TEMP + (u / 100.0) * 37.0, 1))
+                      POWER_USAGE.labels(**lbls).set(round(IDLE_PWR + (u / 100.0) * DYN_PWR, 2))
+                      SM_CLOCK.labels(**lbls).set(BASE_CLK + int((u / 100.0) * BOOST_CLK))
+                      PCIE_RX.labels(**lbls).set(round((u / 100.0) * PCIE_RX_MAX, 2))
+                      PCIE_TX.labels(**lbls).set(round((u / 100.0) * PCIE_TX_MAX, 2))
+                      NVLINK_TX.labels(**lbls).set(round((u / 100.0) * NVLINK_MAX, 2))
+                      XID_ERRORS.labels(**lbls).set(0)
+
+              class Handler(BaseHTTPRequestHandler):
+                  def do_GET(self) -> None:
+                      if self.path == "/healthz":
+                          self.send_response(200)
+                          self.end_headers()
+                          self.wfile.write(b"ok")
+                          return
+                      if self.path == "/metrics":
+                          payload = generate_latest(REGISTRY)
+                          self.send_response(200)
+                          self.send_header("Content-Type", CONTENT_TYPE_LATEST)
+                          self.end_headers()
+                          self.wfile.write(payload)
+                          return
+                      self.send_response(404)
+                      self.end_headers()
+
+                  def log_message(self, format: str, *args: object) -> None:
+                      return
+
+              def updater() -> None:
+                  step = 0
+                  while True:
+                      update_metrics(step * UPDATE_INTERVAL)
+                      step += 1
+                      time.sleep(UPDATE_INTERVAL)
+
+              if __name__ == "__main__":
+                  update_metrics(0.0)
+                  threading.Thread(target=updater, daemon=True).start()
+                  HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+              EOF
+              python3 /app/exporter.py
+          ports:
+            - name: metrics
+              containerPort: 9400
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+          volumeMounts:
+            - name: app-dir
+              mountPath: /app
+            - name: tmp-dir
+              mountPath: /tmp
+      volumes:
+        - name: app-dir
+          emptyDir: {}
+        - name: tmp-dir
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-dcgm-exporter
+  namespace: telemetry
+  labels:
+    app.kubernetes.io/name: mock-dcgm-exporter
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: 9400
+      targetPort: 9400
+  selector:
+    app.kubernetes.io/name: mock-dcgm-exporter

@@ -1,0 +1,85 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: dcgm-exporter
+  namespace: telemetry
+  labels:
+    app.kubernetes.io/name: dcgm-exporter
+    release: prometheus
+spec:
+  namespaceSelector:
+    matchNames:
+      - telemetry
+      - gpu-operator
+  selector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - mock-dcgm-exporter
+          - nvidia-dcgm-exporter
+  endpoints:
+    - port: metrics
+      interval: 5s
+      scrapeTimeout: 4s
+      path: /metrics
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: gpu-cluster-alerts
+  namespace: telemetry
+  labels:
+    app.kubernetes.io/name: gpu-cluster-alerts
+    release: prometheus
+spec:
+  groups:
+    - name: gpu.hardware.rules
+      rules:
+        - record: gpu:framebuffer_utilization:ratio
+          expr: DCGM_FI_DEV_FB_USED / (DCGM_FI_DEV_FB_USED + DCGM_FI_DEV_FB_FREE)
+
+        - alert: HighGPUTemperature
+          expr: DCGM_FI_DEV_GPU_TEMP > 82
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "GPU thermal throttling threshold exceeded on {{ $labels.Hostname }}"
+            description: "GPU {{ $labels.gpu }} ({{ $labels.modelName }}) temperature is {{ $value }}C."
+
+        - alert: GPUMemorySaturation
+          expr: gpu:framebuffer_utilization:ratio * 100 > 95
+          for: 30s
+          labels:
+            severity: critical
+          annotations:
+            summary: "GPU OOM risk on {{ $labels.Hostname }}"
+            description: "GPU {{ $labels.gpu }} framebuffer memory utilization reached {{ $value }}%."
+
+        - alert: GPUXIDHardwareFault
+          expr: increase(DCGM_FI_DEV_XID_ERRORS[5m]) > 0
+          for: 0m
+          labels:
+            severity: critical
+          annotations:
+            summary: "NVIDIA XID fault detected on {{ $labels.Hostname }}"
+            description: "GPU {{ $labels.gpu }} emitted XID error {{ $value }} in the last 5m. Cordon and inspect node."
+
+        - alert: GPUPowerCapThrottling
+          expr: (DCGM_FI_DEV_POWER_USAGE{modelName!~".*(H100|H200|B200|GB200).*"} > 380) or (DCGM_FI_DEV_POWER_USAGE{modelName=~".*(H100|H200).*"} > 660) or (DCGM_FI_DEV_POWER_USAGE{modelName=~".*(B200|GB200).*"} > 950)
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "GPU approaching TDP ceiling on {{ $labels.Hostname }}"
+            description: "GPU {{ $labels.gpu }} ({{ $labels.modelName }}) drawing {{ $value }}W."
+
+        - alert: GPUIdleWasteWarning
+          expr: DCGM_FI_DEV_GPU_UTIL < 5 and DCGM_FI_DEV_FB_USED > 1024
+          for: 15m
+          labels:
+            severity: info
+          annotations:
+            summary: "Allocated GPU idle for >15m on {{ $labels.Hostname }}"
+            description: "GPU {{ $labels.gpu }} holds >1GiB VRAM with <5% compute utilization."

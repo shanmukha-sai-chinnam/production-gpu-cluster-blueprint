@@ -1,0 +1,179 @@
+# Kubernetes 1.34+ DRA GA (resource.k8s.io/v1) & NVIDIA DRA Driver (resource.nvidia.com/v1beta1)
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: gpu.nvidia.com
+spec:
+  selectors:
+    - cel:
+        expression: device.driver == "gpu.nvidia.com"
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: h100-nvlink-8gpu-claim
+  namespace: workloads-training
+spec:
+  spec:
+    devices:
+      requests:
+        - name: nvlink-gpus
+          exactly:
+            deviceClassName: gpu.nvidia.com
+            allocationMode: ExactCount
+            count: 8
+            selectors:
+              - cel:
+                  expression: device.attributes["gpu.nvidia.com"].memory.compareTo(quantity("80Gi")) >= 0 && device.attributes["gpu.nvidia.com"].architecture == "Hopper"
+      constraints:
+        - requests: ["nvlink-gpus"]
+          matchAttribute: "gpu.nvidia.com/nvlink-domain"
+      config:
+        - requests: ["nvlink-gpus"]
+          opaque:
+            driver: gpu.nvidia.com
+            parameters:
+              apiVersion: resource.nvidia.com/v1beta1
+              kind: GpuConfig
+              sharing:
+                strategy: None
+---
+# Multi-Node Blackwell (GB200 NVL72) ComputeDomain for cross-node NVLink IMEX channels.
+# In driverManaged mode, the compute-domain-controller creates the named IMEX channel
+# ResourceClaimTemplate ("blackwell-imex-channel-claim") and manages nvidia-imex daemons.
+apiVersion: resource.nvidia.com/v1beta1
+kind: ComputeDomain
+metadata:
+  name: blackwell-nvl72-domain
+  namespace: workloads-training
+spec:
+  numNodes: 0
+  channel:
+    resourceClaimTemplate:
+      name: blackwell-imex-channel-claim
+---
+# Separate GPU ResourceClaimTemplate for Blackwell B200/GB200 GPUs paired with the ComputeDomain IMEX claim
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: blackwell-nvl72-gpu-claim
+  namespace: workloads-training
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gb200-gpus
+          exactly:
+            deviceClassName: gpu.nvidia.com
+            allocationMode: ExactCount
+            count: 4
+            selectors:
+              - cel:
+                  expression: device.attributes["gpu.nvidia.com"].memory.compareTo(quantity("180Gi")) >= 0 && device.attributes["gpu.nvidia.com"].architecture == "Blackwell" && device.attributes["gpu.nvidia.com"].cudaComputeCapability.major >= 10
+      constraints:
+        - requests: ["gb200-gpus"]
+          matchAttribute: "gpu.nvidia.com/nvlink-domain"
+      config:
+        - requests: ["gb200-gpus"]
+          opaque:
+            driver: gpu.nvidia.com
+            parameters:
+              apiVersion: resource.nvidia.com/v1beta1
+              kind: GpuConfig
+              sharing:
+                strategy: None
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fsdp-dra-nvlink-probe
+  namespace: workloads-training
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      resourceClaims:
+        - name: gpu-island
+          resourceClaimTemplateName: h100-nvlink-8gpu-claim
+      containers:
+        - name: nccl-probe
+          image: nvcr.io/nvidia/pytorch:26.04-py3
+          command: ["python3", "-c", "import torch; print('GPUs visible:', torch.cuda.device_count())"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            claims:
+              - name: gpu-island
+---
+# Multi-Node NVLink (MNNVL) Blackwell Job claiming both GPU devices and ComputeDomain IMEX channel
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: blackwell-mnnvl-nccl-probe
+  namespace: workloads-training
+spec:
+  parallelism: 2
+  completions: 2
+  completionMode: Indexed
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: nvidia.com/gpu.clique
+                    operator: Exists
+      resourceClaims:
+        - name: gb200-gpus
+          resourceClaimTemplateName: blackwell-nvl72-gpu-claim
+        - name: imex-channel
+          resourceClaimTemplateName: blackwell-imex-channel-claim
+      containers:
+        - name: mnnvl-probe
+          image: nvcr.io/nvidia/pytorch:26.04-py3
+          command:
+            - "sh"
+            - "-c"
+            - "ls -la /dev/nvidia-caps-imex-channels/ 2>/dev/null || true; python3 -c \"import torch; print('Blackwell GPUs:', torch.cuda.device_count())\""
+          env:
+            - name: NCCL_NVLS_ENABLE
+              value: "1"
+            - name: NCCL_NET_GDR_LEVEL
+              value: "5"
+            - name: NCCL_DEBUG
+              value: "INFO"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["IPC_LOCK"]
+          resources:
+            claims:
+              - name: gb200-gpus
+              - name: imex-channel

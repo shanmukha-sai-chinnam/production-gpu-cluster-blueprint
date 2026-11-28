@@ -1,0 +1,4 @@
+[tool.pytest.ini_options]
+markers = [
+    "gpu: tests requiring NVIDIA CUDA GPU hardware (and optionally Triton)",
+]

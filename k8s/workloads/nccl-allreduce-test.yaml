@@ -1,0 +1,76 @@
+# NCCL 2.23+ AllReduce Benchmark (NVLink 5 NVLS / EFAv3 GPUDirect RDMA / Kueue TAS)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nccl-allreduce-benchmark
+  namespace: workloads-training
+  labels:
+    kueue.x-k8s.io/queue-name: training-team-queue
+  annotations:
+    kueue.x-k8s.io/podset-preferred-topology: "nvidia.com/gpu.clique"
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 900
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      containers:
+        - name: nccl-tests
+          image: nvcr.io/nvidia/pytorch:26.04-py3
+          command:
+            - "sh"
+            - "-c"
+            - |
+              if [ -x /opt/nccl-tests/build/all_reduce_perf ]; then
+                /opt/nccl-tests/build/all_reduce_perf -b 8M -e 2G -f 2 -g 4
+              else
+                python3 -c "import torch; print('CUDA devices:', torch.cuda.device_count())"
+              fi
+          env:
+            - name: NCCL_DEBUG
+              value: "INFO"
+            - name: NCCL_DEBUG_SUBSYS
+              value: "INIT,ENV,NET"
+            - name: NCCL_ALGO
+              value: "Ring,Tree,NVLS"
+            - name: NCCL_NVLS_ENABLE
+              value: "1"
+            - name: NCCL_NET_GDR_LEVEL
+              value: "5"
+            - name: NCCL_CROSS_NIC
+              value: "1"
+            - name: FI_PROVIDER
+              value: "efa"
+            - name: FI_EFA_USE_DEVICE_RDMA
+              value: "1"
+            - name: RDMAV_FORK_SAFE
+              value: "1"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["IPC_LOCK"]
+          volumeMounts:
+            - name: shm
+              mountPath: /dev/shm
+          resources:
+            limits:
+              nvidia.com/gpu: "4"
+              cpu: "16"
+              memory: "64Gi"
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: "16Gi"

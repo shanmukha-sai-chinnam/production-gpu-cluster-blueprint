@@ -1,0 +1,43 @@
+name: CI Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: 1.11.0
+
+      - name: OpenTofu Format & Init Check
+        run: |
+          tofu -chdir=terraform fmt -check -recursive
+          tofu -chdir=terraform init -backend=false
+          tofu -chdir=terraform validate
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install Python Test Dependencies
+        run: pip install pytest pyyaml prometheus-client ruff
+
+      - name: Validate Manifests & Run Unit Tests
+        run: |
+          ruff check .
+          bash tests/validate_manifests.sh
+          pytest -v tests/

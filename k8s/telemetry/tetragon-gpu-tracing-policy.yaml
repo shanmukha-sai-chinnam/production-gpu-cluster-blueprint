@@ -1,0 +1,82 @@
+# Cilium Tetragon eBPF TracingPolicy (cilium.io/v1alpha1)
+# Runtime kernel-level security telemetry for GPU device access (/dev/nvidia*),
+# unauthorized writes/tampering against .safetensors model weights, and unexpected
+# outbound socket connections from training and inference serving namespaces.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: gpu-safetensors-egress-audit
+  labels:
+    app.kubernetes.io/name: tetragon-gpu-policy
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+spec:
+  kprobes:
+    - call: "security_file_open"
+      syscall: false
+      args:
+        - index: 0
+          type: "file"
+      selectors:
+        - matchNamespaces:
+            - operator: In
+              values:
+                - workloads-training
+                - workloads-inference
+                - serving
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - "/dev/nvidia"
+          matchActions:
+            - action: Post
+    - call: "security_file_permission"
+      syscall: false
+      args:
+        - index: 0
+          type: "file"
+        - index: 1
+          type: "int"
+      selectors:
+        - matchNamespaces:
+            - operator: In
+              values:
+                - workloads-training
+                - workloads-inference
+                - serving
+          matchArgs:
+            - index: 0
+              operator: Postfix
+              values:
+                - ".safetensors"
+            - index: 1
+              operator: Mask
+              values:
+                - "2" # MAY_WRITE (0x2): detect unauthorized weight tampering
+          matchBinaries:
+            - operator: NotIn
+              values:
+                - "/usr/bin/python3"
+                - "/opt/conda/bin/python3"
+          matchActions:
+            - action: Post
+    - call: "tcp_connect"
+      syscall: false
+      args:
+        - index: 0
+          type: "sock"
+      selectors:
+        - matchNamespaces:
+            - operator: In
+              values:
+                - workloads-training
+                - workloads-inference
+                - serving
+          matchArgs:
+            - index: 0
+              operator: NotDAddr
+              values:
+                - "10.100.0.0/16"
+                - "127.0.0.1/32"
+          matchActions:
+            - action: Post

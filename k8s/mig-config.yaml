@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: custom-mig-config
+  namespace: gpu-operator
+data:
+  # Multi-Instance GPU (MIG) Profiles for NVIDIA A100-SXM4-80GB & H100-80GB
+  # Format: "<compute-slices>g.<memory-gb>gb"
+  all-balanced: |-
+    version: v1
+    mig-configs:
+      all-balanced:
+        - devices: [0, 1, 2, 3]
+          mig-enabled: true
+          mig-devices:
+            "3g.40gb": 1
+            "2g.20gb": 1
+            "1g.10gb": 2
+  inference-dense: |-
+    version: v1
+    mig-configs:
+      inference-dense:
+        - devices: [0, 1, 2, 3]
+          mig-enabled: true
+          mig-devices:
+            "1g.10gb": 7
+  training-dual-40g: |-
+    version: v1
+    mig-configs:
+      training-dual-40g:
+        - devices: [0, 1, 2, 3]
+          mig-enabled: true
+          mig-devices:
+            "3g.40gb": 2
+  all-disabled: |-
+    version: v1
+    mig-configs:
+      all-disabled:
+        - devices: [all]
+          mig-enabled: false

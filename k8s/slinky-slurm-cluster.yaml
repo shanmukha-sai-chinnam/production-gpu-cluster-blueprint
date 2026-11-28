@@ -1,0 +1,187 @@
+# Slinky slurm-operator (slinky.slurm.net/v1alpha1) Slurm-on-Kubernetes Convergence Blueprint
+# Converges Kubernetes resource orchestration (DRA / Kueue / NVLink) with Slurm batch semantics
+# (fair-share, backfill, job arrays, prolog/epilog) under hardened Pod securityContext defaults.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: slurm
+  labels:
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: slinky.slurm.net/v1alpha1
+kind: Controller
+metadata:
+  name: slurm
+  namespace: slurm
+  labels:
+    app.kubernetes.io/name: slurmctld
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+spec:
+  clusterName: ai-gpu-cluster
+  replicas: 2
+  slurmctld:
+    image: ghcr.io/slinkyproject/slurmctld:25.05-ubuntu24.04
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      requests:
+        cpu: "2"
+        memory: "4Gi"
+      limits:
+        cpu: "4"
+        memory: "8Gi"
+    volumeMounts:
+      - name: slurm-state
+        mountPath: /var/spool/slurmctld
+      - name: run-tmp
+        mountPath: /run
+  reconfigure:
+    image: ghcr.io/slinkyproject/slurmrestd:25.05-ubuntu24.04
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      requests:
+        cpu: "500m"
+        memory: "1Gi"
+      limits:
+        cpu: "1"
+        memory: "2Gi"
+  logfile:
+    image: docker.io/library/busybox:1.37.0
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+  template:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        workload-tier: system-pool
+      volumes:
+        - name: slurm-state
+          emptyDir:
+            sizeLimit: "10Gi"
+        - name: run-tmp
+          emptyDir:
+            sizeLimit: "256Mi"
+---
+apiVersion: slinky.slurm.net/v1alpha1
+kind: NodeSet
+metadata:
+  name: gpu-h100-nodeset
+  namespace: slurm
+  labels:
+    app.kubernetes.io/name: slurmd-gpu
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+spec:
+  controllerRef:
+    name: slurm
+    namespace: slurm
+  replicas: 4
+  slurmd:
+    image: ghcr.io/slinkyproject/slurmd:25.05-ubuntu24.04
+    args:
+      - "-G"
+      - "gpu:h100:8"
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      requests:
+        cpu: "32"
+        memory: "256Gi"
+        nvidia.com/gpu: "8"
+      limits:
+        cpu: "64"
+        memory: "512Gi"
+        nvidia.com/gpu: "8"
+    volumeMounts:
+      - name: scratch-nvme
+        mountPath: /var/spool/slurmd
+      - name: model-weights
+        mountPath: /mnt/3fs
+        readOnly: true
+  template:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      nodeSelector:
+        nvidia.com/gpu.present: "true"
+      volumes:
+        - name: scratch-nvme
+          emptyDir:
+            sizeLimit: "200Gi"
+        - name: model-weights
+          emptyDir:
+            sizeLimit: "100Gi"
+---
+apiVersion: slinky.slurm.net/v1alpha1
+kind: LoginSet
+metadata:
+  name: slurm-login
+  namespace: slurm
+  labels:
+    app.kubernetes.io/name: slurm-login
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+spec:
+  controllerRef:
+    name: slurm
+    namespace: slurm
+  replicas: 2
+  login:
+    image: ghcr.io/slinkyproject/login:25.05-ubuntu24.04
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      requests:
+        cpu: "1"
+        memory: "2Gi"
+      limits:
+        cpu: "2"
+        memory: "4Gi"
+    volumeMounts:
+      - name: home-tmp
+        mountPath: /home/slurm
+  template:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        workload-tier: system-pool
+      volumes:
+        - name: home-tmp
+          emptyDir:
+            sizeLimit: "2Gi"

@@ -1,0 +1,41 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cuda-post-provision-smoke
+  namespace: workloads-training
+  labels:
+    app.kubernetes.io/name: cuda-post-provision-smoke
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      containers:
+        - name: cuda-check
+          image: nvidia/cuda:12.9.0-devel-ubuntu24.04
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - "sh"
+            - "-c"
+            - |
+              nvidia-smi -L
+              nvidia-smi topo -m
+              nvidia-smi --query-gpu=index,name,driver_version,memory.total,ecc.errors.uncorrected.aggregate.total --format=csv
+          resources:
+            limits:
+              nvidia.com/gpu: "1"

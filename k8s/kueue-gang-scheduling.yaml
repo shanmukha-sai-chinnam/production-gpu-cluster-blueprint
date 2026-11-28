@@ -1,0 +1,93 @@
+# Kueue v0.18+ (v1beta2) Gang-Scheduling, Topology-Aware Scheduling (TAS), and DRA Quota Accounting
+# Prevents distributed training deadlocks and enforces NVLink clique / rack locality.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kueue-dra-controller-config
+  namespace: kueue-system
+data:
+  controller_manager_config.yaml: |
+    apiVersion: config.kueue.x-k8s.io/v1beta2
+    kind: Configuration
+    featureGates:
+      KueueDRAIntegration: true
+      TopologyAwareScheduling: true
+    resources:
+      deviceClassMappings:
+        - name: nvidia.com/dra-gpu
+          deviceClassNames:
+            - gpu.nvidia.com
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: Topology
+metadata:
+  name: datacenter-nvlink-topology
+spec:
+  levels:
+    - nodeLabel: "topology.kubernetes.io/zone"
+    - nodeLabel: "nvidia.com/gpu.clique"
+    - nodeLabel: "kubernetes.io/hostname"
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: nvidia-a100-on-demand
+spec:
+  nodeLabels:
+    workload-tier: inference-sla
+  topologyName: datacenter-nvlink-topology
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: nvidia-gpu-spot
+spec:
+  nodeLabels:
+    workload-tier: training-preemptible
+  topologyName: datacenter-nvlink-topology
+  tolerations:
+    - key: "nvidia.com/gpu"
+      operator: "Equal"
+      value: "spot"
+      effect: "NoSchedule"
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: ai-cluster-queue
+spec:
+  namespaceSelector: {}
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinClusterQueue: Any
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "nvidia.com/gpu", "nvidia.com/dra-gpu"]
+      flavors:
+        - name: "nvidia-gpu-spot"
+          resources:
+            - name: "cpu"
+              nominalQuota: "128"
+            - name: "memory"
+              nominalQuota: "512Gi"
+            - name: "nvidia.com/gpu"
+              nominalQuota: "16"
+            - name: "nvidia.com/dra-gpu"
+              nominalQuota: "16"
+        - name: "nvidia-a100-on-demand"
+          resources:
+            - name: "cpu"
+              nominalQuota: "64"
+            - name: "memory"
+              nominalQuota: "256Gi"
+            - name: "nvidia.com/gpu"
+              nominalQuota: "8"
+            - name: "nvidia.com/dra-gpu"
+              nominalQuota: "8"
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  namespace: workloads-training
+  name: training-team-queue
+spec:
+  clusterQueue: ai-cluster-queue

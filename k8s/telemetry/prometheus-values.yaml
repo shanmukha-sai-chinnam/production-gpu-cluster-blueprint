@@ -1,0 +1,72 @@
+# Helm Values for kube-prometheus-stack with GPU DCGM Integration
+prometheus:
+  prometheusSpec:
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    scrapeInterval: "5s"
+    evaluationInterval: "5s"
+    additionalScrapeConfigs:
+      - job_name: "dcgm-exporter"
+        scrape_interval: 2s
+        scrape_timeout: 2s
+        static_configs:
+          - targets:
+              - "mock-dcgm-exporter.telemetry.svc.cluster.local:9400"
+              - "nvidia-dcgm-exporter.gpu-operator.svc.cluster.local:9400"
+
+grafana:
+  adminPassword: "admin"
+  service:
+    type: ClusterIP
+    port: 3000
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - name: "gpu-telemetry"
+          orgId: 1
+          folder: "AI Infrastructure"
+          type: file
+          disableDeletion: false
+          editable: true
+          options:
+            path: /var/lib/grafana/dashboards/gpu
+
+alertmanager:
+  enabled: true
+  alertmanagerSpec:
+    retention: 120h
+
+# GPU Specific Prometheus Rules
+additionalPrometheusRulesMap:
+  gpu-rules:
+    groups:
+      - name: gpu.alerts
+        rules:
+          - alert: HighGPUTemperature
+            expr: DCGM_FI_DEV_GPU_TEMP > 82
+            for: 1m
+            labels:
+              severity: warning
+            annotations:
+              summary: "GPU thermal threshold exceeded on {{ $labels.Hostname }}"
+              description: "GPU {{ $labels.gpu }} ({{ $labels.modelName }}) temperature reached {{ $value }}C."
+
+          - alert: GPUMemorySaturation
+            expr: (DCGM_FI_DEV_FB_USED / (DCGM_FI_DEV_FB_USED + DCGM_FI_DEV_FB_FREE)) * 100 > 95
+            for: 30s
+            labels:
+              severity: critical
+            annotations:
+              summary: "GPU Out-Of-Memory risk on {{ $labels.Hostname }}"
+              description: "GPU {{ $labels.gpu }} framebuffer utilization is at {{ $value }}%."
+
+          - alert: GPUIdleWasteWarning
+            expr: DCGM_FI_DEV_GPU_UTIL < 5 and DCGM_FI_DEV_FB_USED > 1024
+            for: 15m
+            labels:
+              severity: info
+            annotations:
+              summary: "GPU allocated but idle for >15 minutes on {{ $labels.Hostname }}"
+              description: "GPU {{ $labels.gpu }} memory is held but compute utilization is under 5%."
