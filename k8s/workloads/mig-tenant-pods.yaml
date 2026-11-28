@@ -1,0 +1,102 @@
+# Multi-tenant workloads demonstrating MIG hardware isolation & tolerations
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tenant-a-embedding-mig
+  namespace: workloads-inference
+  labels:
+    app.kubernetes.io/name: tenant-a-embedding
+    tenant: team-search
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tenant-a-embedding
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tenant-a-embedding
+        tenant: team-search
+    spec:
+      priorityClassName: inference-critical
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      nodeSelector:
+        nvidia.com/mig.strategy: mixed
+      containers:
+        - name: embedding-worker
+          image: nvidia/cuda:12.9.0-base-ubuntu24.04
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command: ["sh", "-c", "nvidia-smi -L && sleep infinity"]
+          resources:
+            limits:
+              nvidia.com/mig-1g.10gb: "1"
+              cpu: "2"
+              memory: "8Gi"
+            requests:
+              nvidia.com/mig-1g.10gb: "1"
+              cpu: "1"
+              memory: "4Gi"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tenant-b-llm-mig
+  namespace: workloads-inference
+  labels:
+    app.kubernetes.io/name: tenant-b-llm
+    tenant: team-chat
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tenant-b-llm
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tenant-b-llm
+        tenant: team-chat
+    spec:
+      priorityClassName: inference-critical
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      nodeSelector:
+        nvidia.com/mig.strategy: mixed
+      containers:
+        - name: llm-worker
+          image: nvidia/cuda:12.9.0-base-ubuntu24.04
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command: ["sh", "-c", "nvidia-smi -L && sleep infinity"]
+          resources:
+            limits:
+              nvidia.com/mig-3g.40gb: "1"
+              cpu: "8"
+              memory: "32Gi"
+            requests:
+              nvidia.com/mig-3g.40gb: "1"
+              cpu: "4"
+              memory: "16Gi"

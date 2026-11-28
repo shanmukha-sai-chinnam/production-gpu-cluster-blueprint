@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gpu-operator
+  labels:
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: telemetry
+  labels:
+    name: telemetry
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: workloads-inference
+  labels:
+    tenant: inference-sla
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: workloads-training
+  labels:
+    tenant: training-batch
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ray-system
+  labels:
+    app.kubernetes.io/part-of: production-gpu-cluster-blueprint

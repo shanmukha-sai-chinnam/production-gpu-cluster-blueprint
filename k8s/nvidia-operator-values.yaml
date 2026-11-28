@@ -1,0 +1,46 @@
+# NVIDIA GPU Operator Helm Values (v25.10+ / 2026) for Multi-Tenant GPU & DRA Scheduling
+operator:
+  defaultRuntime: containerd
+
+cdi:
+  enabled: true
+  nriPluginEnabled: false
+
+driver:
+  enabled: true
+  kernelModuleType: "open"
+
+toolkit:
+  enabled: true
+
+devicePlugin:
+  enabled: true
+  config:
+    name: "time-slicing-config"
+    default: "any"
+
+dcgmExporter:
+  enabled: true
+  service:
+    internalTrafficPolicy: "Local"
+  serviceMonitor:
+    enabled: true
+    interval: "5s"
+
+mig:
+  strategy: "mixed"
+
+migManager:
+  enabled: true
+  config:
+    name: "custom-mig-config"
+    default: "all-disabled"
+
+gfd:
+  enabled: true
+
+nodeStatusExporter:
+  enabled: true
+
+sandboxWorkloads:
+  enabled: false

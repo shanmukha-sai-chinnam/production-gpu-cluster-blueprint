@@ -1,0 +1,47 @@
+# Multi-pod deployment using NVIDIA GPU time-slicing (4 virtual replicas per physical GPU)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: timesliced-dev-sandbox
+  namespace: workloads-training
+  labels:
+    app.kubernetes.io/name: timesliced-dev-sandbox
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: timesliced-dev-sandbox
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: timesliced-dev-sandbox
+    spec:
+      priorityClassName: batch-training-preemptible
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Exists"
+          effect: "NoSchedule"
+      containers:
+        - name: sandbox
+          image: nvidia/cuda:12.9.0-base-ubuntu24.04
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command: ["sh", "-c", "nvidia-smi && sleep infinity"]
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+              cpu: "2"
+              memory: "8Gi"
+            requests:
+              nvidia.com/gpu: "1"
+              cpu: "500m"
+              memory: "2Gi"
